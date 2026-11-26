@@ -102,8 +102,12 @@ detourCode(onDetour, 0xABCDEF, 7)
 scanForAOB(searchPattern[, min, max])
     searchPattern    scans the memory for this pattern
     min              address to start searching
-    max              address to stop searching
+    max              last address of the search, a match has to end at or before it
     
+scanForAOBInMainModule(searchPattern)
+    returns the first and the second match in the executable sections of the main module, nil for each one not found.
+    returns nil, nil, "incomplete" when the headers or an executable section of the main module cannot be read.
+
 searchPattern: hexadecimal array with question marks for wildcards.
     example: "FF A1 E? B? ?? 00"
 ```

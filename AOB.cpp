@@ -1,9 +1,11 @@
 
 #include "framework.h"
+#include <psapi.h>
 #include <vector>
 #include <regex>
 #include <string>
 #include <iostream>
+#include <algorithm>
 
 #include "AOB.h"
 
@@ -19,7 +21,9 @@ namespace AOB {
 	}
 	DWORD FindPattern(DWORD dwAddress, DWORD dwLen, BYTE* bMask, char* szMask)
 	{
-		for (DWORD i = 0; i < (dwLen - strlen((char*)szMask)); i++)
+		const size_t length = strlen(szMask);
+		if (length == 0 || length > dwLen) return 0;
+		for (DWORD i = 0; i <= dwLen - length; i++)
 		{
 			if (bCompare((BYTE*)(dwAddress + i), bMask, szMask))
 			{
@@ -42,38 +46,30 @@ namespace AOB {
 		return bytes;
 	}
 
+	static bool Readable(const MEMORY_BASIC_INFORMATION& mbi)
+	{
+		return mbi.State == MEM_COMMIT && mbi.Type == MEM_IMAGE && (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) == 0;
+	}
+
+	// Searches [min, max], both inclusive. Adjacent readable regions are searched as one range.
 	DWORD Scan(char* content, char* mask, DWORD min, DWORD max)
 	{
-		SYSTEM_INFO si;
-		GetSystemInfo(&si);
-		_MEMORY_BASIC_INFORMATION32 mbi;
-		DWORD address = min;
-		int remainder = 0;
-		
-		while (VirtualQuery((LPCVOID) address, ((MEMORY_BASIC_INFORMATION*)&mbi), sizeof(MEMORY_BASIC_INFORMATION)) != 0) {
-			if (mbi.State == MEM_COMMIT) {
-				if ((mbi.Type != MEM_MAPPED) && (mbi.Type != MEM_PRIVATE)) {
-					if ((mbi.Protect & PAGE_NOACCESS) == 0) {
-						// address = 0x401002
-						// mbi.BaseAddress = 0x401000
-						DWORD needle = FindPattern(address, mbi.RegionSize, (BYTE*)content, mask);
-						if (needle == 0) {
-							// address = 0x401000
-							address = mbi.BaseAddress;
-						}
-						else {
-							return needle;
-						}
-					}
+		const unsigned long long end = (unsigned long long) max + 1;
+		unsigned long long address = min, runStart = min;
+		MEMORY_BASIC_INFORMATION mbi;
+		while (address < end) {
+			const bool queried = VirtualQuery((LPCVOID) (DWORD) address, &mbi, sizeof(mbi)) != 0;
+			const unsigned long long next = queried ? (std::min)((unsigned long long) (DWORD) mbi.BaseAddress + mbi.RegionSize, end) : end;
+			if (!queried || !Readable(mbi)) {
+				if (address > runStart) {
+					DWORD needle = FindPattern((DWORD) runStart, (DWORD) (address - runStart), (BYTE*) content, mask);
+					if (needle != 0) return needle;
 				}
+				runStart = next;
 			}
-			
-			// address = 0x59E000
-			address += mbi.RegionSize;
-			if (address > max) {
-				return 0;
-			}
+			address = next;
 		}
+		if (address > runStart) return FindPattern((DWORD) runStart, (DWORD) (address - runStart), (BYTE*) content, mask);
 		return 0;
 	}
 
@@ -100,7 +96,66 @@ namespace AOB {
 			haystack = sm.suffix();
 		}
 
-		return Scan((char*)(&AOB::HexToBytes(content)[0]), (char*)mask.c_str(), min, max);
+		std::vector<char> bytes = HexToBytes(content);
+		if (bytes.empty()) return 0;
+		return Scan(bytes.data(), (char*)mask.c_str(), min, max);
+	}
+
+	// Whether [offset, offset + size) lies inside an image of imageSize bytes.
+	static bool InImage(DWORD offset, DWORD size, DWORD imageSize)
+	{
+		return offset <= imageSize && size <= imageSize - offset;
+	}
+
+	// Whether every byte of [address, address + size) is readable image memory.
+	static bool AllReadable(DWORD address, DWORD size)
+	{
+		const unsigned long long end = (unsigned long long) address + size;
+		MEMORY_BASIC_INFORMATION mbi;
+		for (unsigned long long a = address; a < end; a = (unsigned long long) (DWORD) mbi.BaseAddress + mbi.RegionSize) {
+			if (VirtualQuery((LPCVOID) (DWORD) a, &mbi, sizeof(mbi)) == 0 || !Readable(mbi)) return false;
+		}
+		return true;
+	}
+
+	bool FindInMainModule(std::string ucp_aob_spec, DWORD& first, DWORD& second)
+	{
+		first = 0;
+		second = 0;
+		MODULEINFO info;
+		if (!GetModuleInformation(GetCurrentProcess(), GetModuleHandleW(NULL), &info, sizeof(info))) return false;
+		const DWORD base = (DWORD) info.lpBaseOfDll;
+		const DWORD size = info.SizeOfImage;
+
+		if (!InImage(0, sizeof(IMAGE_DOS_HEADER), size) || !AllReadable(base, sizeof(IMAGE_DOS_HEADER))) return false;
+		const IMAGE_DOS_HEADER* dos = (const IMAGE_DOS_HEADER*) base;
+		const DWORD ntOffset = (DWORD) dos->e_lfanew;
+		if (dos->e_magic != IMAGE_DOS_SIGNATURE || !InImage(ntOffset, sizeof(IMAGE_NT_HEADERS), size) || !AllReadable(base + ntOffset, sizeof(IMAGE_NT_HEADERS))) return false;
+		const IMAGE_NT_HEADERS* nt = (const IMAGE_NT_HEADERS*) (base + ntOffset);
+		const DWORD tableOffset = ntOffset + FIELD_OFFSET(IMAGE_NT_HEADERS, OptionalHeader) + nt->FileHeader.SizeOfOptionalHeader;
+		const DWORD tableSize = nt->FileHeader.NumberOfSections * sizeof(IMAGE_SECTION_HEADER);
+		if (nt->Signature != IMAGE_NT_SIGNATURE || !InImage(tableOffset, tableSize, size) || !AllReadable(base + tableOffset, tableSize)) return false;
+
+		const IMAGE_SECTION_HEADER* section = (const IMAGE_SECTION_HEADER*) (base + tableOffset);
+		for (WORD i = 0; i < nt->FileHeader.NumberOfSections; i++, section++) {
+			const DWORD offset = section->VirtualAddress;
+			const DWORD length = section->Misc.VirtualSize;
+			if ((section->Characteristics & IMAGE_SCN_MEM_EXECUTE) == 0) continue;
+			if (length == 0 || !InImage(offset, length, size) || !AllReadable(base + offset, length)) return false;
+			const DWORD last = base + offset + length - 1;
+			for (DWORD start = base + offset; start <= last;) {
+				const DWORD found = FindInRange(ucp_aob_spec, start, last);
+				if (found == 0) break;
+				if (first != 0) {
+					second = found;
+					return true;
+				}
+				first = found;
+				if (found == last) break;
+				start = found + 1;
+			}
+		}
+		return true;
 	}
 
 	// TODO: find all?
