@@ -1115,3 +1115,30 @@ int luaScanForAOB(lua_State* L) {
 
 	return 1;
 }
+
+int luaScanForAOBsInMainModule(lua_State* L) {
+	const char* query = luaL_checkstring(L, 1);
+
+	if (strlen(query) < 2) {
+		return luaL_error(L, "first argument is too short, minimum length is 2");
+	}
+
+	if (!validateAOBQuery(query)) {
+		return luaL_error(L, "Invalid format, only spaces, 0-9, A-F, and ? are allowed");
+	}
+
+	DWORD first = 0;
+	DWORD second = 0;
+
+	if (!AOB::FindInMainModule(query, first, second)) {
+		lua_pushnil(L);
+		lua_pushnil(L);
+		lua_pushstring(L, "incomplete");
+		return 3;
+	}
+
+	if (first == 0) lua_pushnil(L); else lua_pushinteger(L, first);
+	if (second == 0) lua_pushnil(L); else lua_pushinteger(L, second);
+
+	return 2;
+}
