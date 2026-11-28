@@ -1116,7 +1116,7 @@ int luaScanForAOB(lua_State* L) {
 	return 1;
 }
 
-int luaScanForAOBInMainModule(lua_State* L) {
+int luaScanForAOBsInMainModule(lua_State* L) {
 	const char* query = luaL_checkstring(L, 1);
 
 	if (strlen(query) < 2) {

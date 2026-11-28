@@ -69,7 +69,7 @@ const struct luaL_Reg RPS_LIB[] = {
 	{"registerString", registerString},
 
 	{"scanForAOB", luaScanForAOB},
-	{"scanForAOBInMainModule", luaScanForAOBInMainModule},
+	{"scanForAOBsInMainModule", luaScanForAOBsInMainModule},
 	{NULL, NULL} /* end of array */
 };
 

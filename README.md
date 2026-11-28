@@ -104,7 +104,7 @@ scanForAOB(searchPattern[, min, max])
     min              address to start searching
     max              last address of the search, a match has to end at or before it
     
-scanForAOBInMainModule(searchPattern)
+scanForAOBsInMainModule(searchPattern)
     returns the first and the second match in the executable sections of the main module, nil for each one not found.
     returns nil, nil, "incomplete" when the headers or an executable section of the main module cannot be read.
 
